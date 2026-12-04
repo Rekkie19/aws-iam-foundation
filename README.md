@@ -4,7 +4,7 @@ Secure AWS identity foundation, built with Terraform and operated from this repo
 
 The design uses AWS Organizations, IAM Identity Center for people, and GitHub Actions OpenID Connect (OIDC) for automation. There are no IAM users and no long-lived access keys. Preventive guardrails are service control policies (SCPs). Detective controls (an organization CloudTrail, GuardDuty, and IAM Access Analyzer) are delegated to a Security account. Terraform state lives in an encrypted, versioned S3 backend with locking.
 
-Milestone 2 is the state-backend bootstrap in [`bootstrap/state-backend`](bootstrap/state-backend). Milestone 4 is the organization root in [`organization`](organization). Milestone 5 is the service control policies in [`scps`](scps). Milestone 6 is IAM Identity Center in [`identity-center`](identity-center). Milestone 7 is the GitHub Actions OIDC provider and the dev plan and deploy roles in [`github-oidc`](github-oidc). Milestone 8 is the static pull-request workflow in [`.github/workflows/pr-ci.yml`](.github/workflows/pr-ci.yml). The Terraform roots deploy only when you apply them. The workflow does not. The [roadmap](#roadmap) is the order of work. Complete the [root-account lockdown](docs/root-account-lockdown.md) before those applies.
+Milestone 2 is the state-backend bootstrap in [`bootstrap/state-backend`](bootstrap/state-backend). Milestone 4 is the organization root in [`organization`](organization). Milestone 5 is the service control policies in [`scps`](scps). Milestone 6 is IAM Identity Center in [`identity-center`](identity-center). Milestone 7 is the GitHub Actions OIDC provider and the dev plan and deploy roles in [`github-oidc`](github-oidc). Milestone 8 is the static pull-request workflow in [`.github/workflows/pr-ci.yml`](.github/workflows/pr-ci.yml). Milestone 9 is the prod deploy role in [`github-oidc-prod`](github-oidc-prod) and the GitHub environment named `prod`. The Terraform roots deploy only when you apply them. The workflow does not. The [roadmap](#roadmap) is the order of work. Complete the [root-account lockdown](docs/root-account-lockdown.md) before those applies.
 
 ## Target architecture
 
@@ -55,13 +55,13 @@ flowchart TB
   state --> kms["Customer-managed key, rotation on"]
 ```
 
-People sign in through IAM Identity Center and receive temporary credentials. GitHub Actions assumes a deploy role through OIDC. The trust policy will allow this repository only, and only the ref that should deploy. The production role is approval-gated by a GitHub `production` environment. SCPs apply to every OU, including Security. The Security account is the delegated administrator for the organization trail, GuardDuty, and Access Analyzer. Workloads do not run in the management account.
+People sign in through IAM Identity Center and receive temporary credentials. GitHub Actions assumes a deploy role through OIDC. The trust policy will allow this repository only, and only the ref that should deploy. The production role is approval-gated by a GitHub environment named `prod`. SCPs apply to every OU, including Security. The Security account is the delegated administrator for the organization trail, GuardDuty, and Access Analyzer. Workloads do not run in the management account.
 
-The state bucket is versioned, encrypted with a customer-managed key, and locked with Terraform's S3 lockfile (`use_lockfile`). Server access logs go to a second bucket. Deploy roles do not exist yet; the bootstrap apply is a local admin session, described under [Deployment](#deployment).
+The state bucket is versioned, encrypted with a customer-managed key, and locked with Terraform's S3 lockfile (`use_lockfile`). Server access logs go to a second bucket. The bootstrap apply is a local admin session, described under [Deployment](#deployment). The deploy roles are separate roots.
 
 ## Architecture decisions
 
-These decisions are accepted for the design. Milestone 2 implements ADR-005. Milestone 4 implements ADR-003 and ADR-007. Milestone 5 implements ADR-004 and ADR-008. Milestone 6 implements ADR-009. Milestone 7 implements ADR-010. Milestone 8 implements ADR-011. The others are still ahead.
+These decisions are accepted for the design. Milestone 2 implements ADR-005. Milestone 4 implements ADR-003 and ADR-007. Milestone 5 implements ADR-004 and ADR-008. Milestone 6 implements ADR-009. Milestone 7 implements ADR-010. Milestone 8 implements ADR-011. Milestone 9 implements ADR-012. The others are still ahead.
 
 ### ADR-001: People use Identity Center
 
@@ -69,7 +69,7 @@ Human access is IAM Identity Center permission sets. The foundation does not cre
 
 ### ADR-002: Automation uses GitHub OIDC
 
-Deploy roles trust GitHub's OIDC issuer. The `sub` claim is limited to this repository and to the branch or GitHub Environment that is allowed to deploy. Workflows receive no static AWS credentials. Production applies run from the `production` environment and require a reviewer.
+Deploy roles trust GitHub's OIDC issuer. The `sub` claim is limited to this repository and to the branch or GitHub Environment that is allowed to deploy. Workflows receive no static AWS credentials. Production applies run from the GitHub environment `prod` and require a reviewer.
 
 ### ADR-003: Three top-level OUs
 
@@ -129,7 +129,7 @@ MFA is required on every sign-in, with authenticator apps or security keys. That
 
 ### ADR-010: GitHub OIDC trust is an exact subject, split into plan and deploy
 
-Automation in the dev account assumes a role with GitHub Actions OIDC. [`github-oidc`](github-oidc) is its own root, applied in the dev account after the organization, the dev SCP, and Identity Center. The provider is not created in the management account, and it is not created in prod. Prod is a later milestone.
+Automation in the dev account assumes a role with GitHub Actions OIDC. [`github-oidc`](github-oidc) is its own root, applied in the dev account after the organization, the dev SCP, and Identity Center. The provider is not created in the management account. Prod uses its own root, recorded in ADR-012. This root stays in the dev account.
 
 The issuer is `token.actions.githubusercontent.com`. The audience is `sts.amazonaws.com`. AWS does not validate thumbprints for this issuer. The thumbprint list stays an optional variable.
 
@@ -152,6 +152,18 @@ A fork pull request still runs these jobs. GitHub may wait for a maintainer to a
 Third-party actions are pinned to full commit SHAs. Terraform is 1.17.2. TFLint is 0.66.0 and the AWS ruleset is 0.50.0 from [`.tflint.hcl`](.tflint.hcl). Gitleaks is 8.30.1. Checkov is 3.4.0, with the same test-directory skips as pre-commit. The dev and prod deploy workflows are not this file. [`docs/github-oidc-workflow.md`](docs/github-oidc-workflow.md) is still a sketch.
 
 The job names to require in branch protection are listed in [CONTRIBUTING.md](CONTRIBUTING.md). The owner turns those on by hand. This workflow does not change repository settings.
+
+### ADR-012: Prod deploy trusts only the prod environment
+
+Milestone 9 implements this decision. [`github-oidc-prod`](github-oidc-prod) is a separate root, applied in the prod account with an SSO or assumed-role admin session. Its state key is `github-oidc-prod/terraform.tfstate`. It is not applied with the root user, and it is not applied in the management account.
+
+There is no plan role. `gha-prod-deploy` trusts only `repo:ORG/REPO:environment:prod`, with `StringEquals` on that full subject and on audience `sts.amazonaws.com`. Validation rejects a wildcard, a `pull_request` subject, and a `ref:` subject. The session is one hour. The identity policy is a short read-only allowlist plus state access under `envs/prod/`. `deploy_resource_arns` has no default, and an empty list fails the plan. `iam:PassRole` exists only when `pass_role_arns` lists role ARNs.
+
+The role wears `GhaProdBoundary`. That document keeps the `GhaDevBoundary` denies and adds denies for scheduling KMS key deletion, disabling a KMS key, deleting or stopping a CloudTrail trail, and deleting state object versions.
+
+The shared role logic lives in [`modules/github-oidc-roles`](modules/github-oidc-roles). The dev root calls it and keeps `moved` blocks so an existing dev state adopts the new addresses. `deploy_resource_arns` in the dev root no longer defaults to `["*"]`. A tfvars file that omitted it must set the variable before the next dev plan. `["*"]` keeps the previous grant.
+
+The approval gate is a GitHub environment named `prod`: required reviewer `@Rekkie19`, prevent self-review, and deployment branches limited to `main`. The role ARN is an environment variable, not a secret. `aws:SourceIp` is not a condition on this role. GitHub-hosted runners do not have a stable address. There is still no deploy workflow. [docs/github-oidc-workflow.md](docs/github-oidc-workflow.md) sketches a prod job that needs the dev apply job and sets `environment: prod`.
 
 ## Security model
 
@@ -221,9 +233,13 @@ Present:
 │   └── state-backend       # remote state bucket, KMS key, access logs
 ├── CONTRIBUTING.md
 ├── docs
+│   ├── github-environments.md
 │   ├── github-oidc-workflow.md
 │   └── root-account-lockdown.md
 ├── github-oidc             # GitHub OIDC provider and dev plan/deploy roles
+├── github-oidc-prod        # prod deploy role, environment:prod only
+├── modules
+│   └── github-oidc-roles   # shared OIDC provider and role logic
 ├── identity-center         # permission sets, groups, and assignments
 ├── LICENSE
 ├── organization            # organization, OUs, and member accounts
@@ -253,7 +269,7 @@ docs/                       # this lockdown checklist, then ADRs and the threat 
 - Terraform 1.10 or later (the S3 lockfile needs it), AWS CLI v2, and Git.
 - An SSO session or assumed-role admin profile for applies from the management account. The root user is the wrong credential for those applies.
 - Three email addresses that can receive mail and are not already AWS accounts, one each for Security, Dev, and Prod.
-- Admin access to this GitHub repository, so later milestones can add the OIDC trust, the `production` environment, and branch protection.
+- Admin access to this GitHub repository, so the OIDC trust, the `prod` environment, and branch protection can be configured.
 - No IAM user and no access keys. Do not create either one to unblock Terraform.
 
 Identity Center arrives in a later milestone. The state-backend and organization applies use a short-lived management-account session.
@@ -360,7 +376,7 @@ terraform apply tfplan
 
 ### Grant the dev pipeline a role
 
-After Identity Center exists, apply the GitHub OIDC provider in the dev account with a dev admin session. The module README has the trust subjects, the boundary, and the state-bucket grants: [github-oidc/README.md](github-oidc/README.md). The workflow file is still a sketch in [docs/github-oidc-workflow.md](docs/github-oidc-workflow.md). Milestone 8 turns that sketch into `.github/workflows/`.
+After Identity Center exists, apply the GitHub OIDC provider in the dev account with a dev admin session. The module README has the trust subjects, the boundary, and the state-bucket grants: [github-oidc/README.md](github-oidc/README.md). The workflow file is still a sketch in [docs/github-oidc-workflow.md](docs/github-oidc-workflow.md). [`.github/workflows/pr-ci.yml`](.github/workflows/pr-ci.yml) does not assume these roles. `deploy_resource_arns` is required. Set it in `terraform.tfvars` before the first plan of this version. `["*"]` matches the previous default.
 
 ```bash
 export AWS_PROFILE=your-dev-admin-profile
@@ -379,13 +395,34 @@ terraform plan -out=tfplan
 terraform apply tfplan
 ```
 
+### Grant the prod pipeline a role
+
+After the dev OIDC root exists, apply the prod deploy role in the prod account with a prod admin session. The README has the trust subject, the boundary, and the sequence from merge to STS: [github-oidc-prod/README.md](github-oidc-prod/README.md). Create the GitHub environment `prod` with the settings in [docs/github-environments.md](docs/github-environments.md). There is still no deploy workflow.
+
+```bash
+export AWS_PROFILE=your-prod-admin-profile
+cd github-oidc-prod
+cp terraform.tfvars.example terraform.tfvars
+cp backend.hcl.example backend.hcl
+```
+
+Edit `terraform.tfvars`. Replace the placeholder org, repo, account, and resource ARNs. Edit `backend.hcl` from the state-backend outputs and keep the key `github-oidc-prod/terraform.tfstate`.
+
+```bash
+terraform init -backend=false
+terraform test
+terraform init -backend-config=backend.hcl
+terraform plan -out=tfplan
+terraform apply tfplan
+```
+
 ### Later milestones
 
 1. Open pull requests for each milestone. Review the plan in the pull request. Do not paste secrets, account IDs, or state into the discussion.
 2. Apply non-production changes from the dev deploy role after the OIDC role exists.
-3. Apply production from the GitHub `production` environment after a required reviewer approves the run.
+3. Apply production from the GitHub environment `prod` after a required reviewer approves the run.
 
-[`.github/workflows/pr-ci.yml`](.github/workflows/pr-ci.yml) is the static check. It does not assume an AWS role and it does not apply. Applies stay manual and local until a later workflow assumes `gha-dev-deploy` or the production role. Production approval is a required reviewer on the GitHub `production` environment.
+[`.github/workflows/pr-ci.yml`](.github/workflows/pr-ci.yml) is the static check. It does not assume an AWS role and it does not apply. Applies stay manual and local until a later workflow assumes `gha-dev-deploy` or `gha-prod-deploy`. Production approval is a required reviewer on the GitHub environment `prod`.
 
 ## Break-glass procedure
 
@@ -413,7 +450,7 @@ Until Identity Center exists, the only emergency credential is the management-ac
 - [x] 6. IAM Identity Center permission sets
 - [x] 7. GitHub OIDC provider and scoped dev deploy role
 - [x] 8. Pull-request CI workflow running plan and security scans
-- [ ] 9. Prod role and approval-gated `production` environment
+- [x] 9. Prod role and approval-gated `production` environment
 - [ ] 10. Organization CloudTrail, GuardDuty, Access Analyzer, and billing alarm
 - [ ] 11. Finished README and threat model
 

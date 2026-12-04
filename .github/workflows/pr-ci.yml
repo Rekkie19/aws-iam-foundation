@@ -74,6 +74,15 @@ jobs:
           - name: gha-dev-boundary
             root: github-oidc/modules/gha-dev-boundary
             test: false
+          - name: github-oidc-roles
+            root: modules/github-oidc-roles
+            test: false
+          - name: github-oidc-prod
+            root: github-oidc-prod
+            test: true
+          - name: gha-prod-boundary
+            root: github-oidc-prod/modules/gha-prod-boundary
+            test: false
     defaults:
       run:
         shell: bash
@@ -191,6 +200,7 @@ jobs:
             --skip-path scps/tests \
             --skip-path identity-center/tests \
             --skip-path github-oidc/tests \
+            --skip-path github-oidc-prod/tests \
             --output cli \
             --output sarif \
             --output-file-path "console,${RUNNER_TEMP}/checkov.sarif"

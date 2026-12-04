@@ -13,13 +13,14 @@ mock_provider "aws" {
 }
 
 variables {
-  aws_region        = "us-east-1"
-  aws_account_id    = "222222222222"
-  github_org        = "example-org"
-  github_repo       = "example-repo"
-  state_bucket_name = "name-prefix-tfstate"
-  state_key_prefix  = "envs/dev/"
-  state_kms_key_arn = "arn:aws:kms:us-east-1:111111111111:key/00000000-0000-0000-0000-000000000000"
+  aws_region           = "us-east-1"
+  aws_account_id       = "222222222222"
+  github_org           = "example-org"
+  github_repo          = "example-repo"
+  state_bucket_name    = "name-prefix-tfstate"
+  state_key_prefix     = "envs/dev/"
+  state_kms_key_arn    = "arn:aws:kms:us-east-1:111111111111:key/00000000-0000-0000-0000-000000000000"
+  deploy_resource_arns = ["*"]
 }
 
 run "roles" {
@@ -27,37 +28,37 @@ run "roles" {
 
   assert {
     condition = (
-      aws_iam_openid_connect_provider.github.url == "https://token.actions.githubusercontent.com"
-      && toset(aws_iam_openid_connect_provider.github.client_id_list) == toset(["sts.amazonaws.com"])
+      output.role_checks.oidc_url == "https://token.actions.githubusercontent.com"
+      && toset(output.role_checks.oidc_client_ids) == toset(["sts.amazonaws.com"])
     )
     error_message = "The OIDC provider must be the GitHub Actions issuer with audience sts.amazonaws.com."
   }
 
   assert {
     condition = (
-      toset(keys(jsondecode(aws_iam_role.plan.assume_role_policy).Statement[0].Condition)) == toset(["StringEquals"])
-      && toset(keys(jsondecode(aws_iam_role.deploy.assume_role_policy).Statement[0].Condition)) == toset(["StringEquals"])
+      toset(keys(jsondecode(output.role_checks.plan_assume_role_policy).Statement[0].Condition)) == toset(["StringEquals"])
+      && toset(keys(jsondecode(output.role_checks.deploy_assume_role_policy).Statement[0].Condition)) == toset(["StringEquals"])
     )
     error_message = "Trust policies must use StringEquals and must not use StringLike."
   }
 
   assert {
     condition = (
-      jsondecode(aws_iam_role.plan.assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:aud"] == "sts.amazonaws.com"
-      && jsondecode(aws_iam_role.deploy.assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:aud"] == "sts.amazonaws.com"
+      jsondecode(output.role_checks.plan_assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:aud"] == "sts.amazonaws.com"
+      && jsondecode(output.role_checks.deploy_assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:aud"] == "sts.amazonaws.com"
     )
     error_message = "Both roles must require audience sts.amazonaws.com."
   }
 
   assert {
-    condition = toset(jsondecode(aws_iam_role.plan.assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"]) == toset([
+    condition = toset(jsondecode(output.role_checks.plan_assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"]) == toset([
       "repo:example-org/example-repo:pull_request",
     ])
     error_message = "gha-dev-plan must trust only the pull_request subject for the configured repository."
   }
 
   assert {
-    condition = toset(jsondecode(aws_iam_role.deploy.assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"]) == toset([
+    condition = toset(jsondecode(output.role_checks.deploy_assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"]) == toset([
       "repo:example-org/example-repo:ref:refs/heads/main",
       "repo:example-org/example-repo:environment:dev",
     ])
@@ -66,39 +67,39 @@ run "roles" {
 
   assert {
     condition = (
-      aws_iam_role.plan.max_session_duration == 3600
-      && aws_iam_role.deploy.max_session_duration == 3600
+      output.role_checks.plan_max_session_duration == 3600
+      && output.role_checks.deploy_max_session_duration == 3600
     )
     error_message = "Both roles must limit the session to 3600 seconds."
   }
 
   assert {
     condition = (
-      aws_iam_role.plan.permissions_boundary == "arn:aws:iam::222222222222:policy/GhaDevBoundary"
-      && aws_iam_role.deploy.permissions_boundary == "arn:aws:iam::222222222222:policy/GhaDevBoundary"
+      output.role_checks.plan_permissions_boundary == "arn:aws:iam::222222222222:policy/GhaDevBoundary"
+      && output.role_checks.deploy_permissions_boundary == "arn:aws:iam::222222222222:policy/GhaDevBoundary"
     )
     error_message = "Both roles must wear the GhaDevBoundary permissions boundary."
   }
 
   assert {
     condition = (
-      length(aws_iam_role_policy_attachment.managed) == 1
-      && aws_iam_role_policy_attachment.managed["plan"].policy_arn == "arn:aws:iam::aws:policy/ReadOnlyAccess"
+      output.role_checks.plan_role_count == 1
+      && output.role_checks.managed_policy_arns == ["arn:aws:iam::aws:policy/ReadOnlyAccess"]
       && alltrue([
-        for attachment in aws_iam_role_policy_attachment.managed :
-        !strcontains(attachment.policy_arn, "AdministratorAccess")
+        for policy_arn in output.role_checks.managed_policy_arns :
+        !strcontains(policy_arn, "AdministratorAccess")
       ])
-      && !strcontains(aws_iam_role_policy.deploy_actions.policy, "AdministratorAccess")
-      && !strcontains(aws_iam_role_policy.deploy_actions.policy, "iam:PassRole")
+      && !strcontains(output.role_checks.deploy_actions_policy, "AdministratorAccess")
+      && !strcontains(output.role_checks.deploy_actions_policy, "iam:PassRole")
     )
     error_message = "The only managed policy is ReadOnlyAccess on the plan role. Deploy has no AdministratorAccess and no iam:PassRole."
   }
 
   assert {
     condition = (
-      strcontains(aws_iam_role_policy.plan_state.policy, "*.tflock")
-      && strcontains(aws_iam_role_policy.plan_state.policy, "s3:PutObject")
-      && strcontains(aws_iam_role_policy.plan_state.policy, "s3:DeleteObject")
+      strcontains(output.role_checks.plan_state_policy, "*.tflock")
+      && strcontains(output.role_checks.plan_state_policy, "s3:PutObject")
+      && strcontains(output.role_checks.plan_state_policy, "s3:DeleteObject")
     )
     error_message = "The plan role must be able to write the lock object under the state prefix."
   }

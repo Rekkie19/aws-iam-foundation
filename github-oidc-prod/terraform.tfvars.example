@@ -1,0 +1,29 @@
+# Copy to terraform.tfvars (gitignored).
+# example-org, example-repo, and every 12-digit value are placeholders.
+# 444444444444 stands in for the prod account. 111111111111 stands in for
+# the state account that owns the KMS key. Neither number is a real account.
+
+aws_region     = "us-east-1"
+aws_account_id = "444444444444"
+
+github_org  = "example-org"
+github_repo = "example-repo"
+
+# trust_subject_suffix is pinned to environment:prod. Do not set a ref or pull_request.
+
+# Leave thumbprint_list unset. AWS does not validate thumbprints for GitHub Actions.
+
+boundary_policy_name = "GhaProdBoundary"
+
+state_bucket_name = "name-prefix-tfstate"
+state_key_prefix  = "envs/prod/"
+state_kms_key_arn = "arn:aws:kms:us-east-1:111111111111:key/00000000-0000-0000-0000-000000000000"
+
+# Required. There is no default. Replace the placeholder with the ARNs this pipeline changes.
+# Do not use ["*"] for prod.
+deploy_resource_arns = [
+  "arn:aws:s3:::example-prod-placeholder",
+]
+
+# No iam:PassRole until you list exact role ARNs.
+# pass_role_arns = []
