@@ -61,3 +61,7 @@ repos:
           - github-oidc/tests
           - --skip-path
           - github-oidc-prod/tests
+          - --skip-path
+          - envs/security/tests
+          - --skip-path
+          - detection/tests

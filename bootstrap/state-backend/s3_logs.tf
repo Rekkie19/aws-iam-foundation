@@ -3,14 +3,14 @@
 # The destination uses SSE-S3. AWS requires that for S3 server access log
 # delivery: a destination whose default encryption is SSE-KMS can store logs
 # under a key the account cannot read. Organization CloudTrail data events for
-# both buckets are still milestone 10; these logs cover the gap until then.
+# both buckets are recorded by envs/security. These access logs stay as well.
 #
 # The log bucket does not log to itself. That would recurse.
 
 resource "aws_s3_bucket" "access_logs" {
   #checkov:skip=CKV_AWS_145:S3 server access log delivery supports SSE-S3 only. SSE-KMS on this bucket can store logs under a key the account cannot read.
   #checkov:skip=CKV_AWS_144:Single-region bootstrap. Access logs are retained for 365 days here. Cross-region replication of logs is out of scope.
-  #checkov:skip=CKV2_AWS_62:This bucket is the access-log destination. Event notifications are deferred to the organization trail in milestone 10.
+  #checkov:skip=CKV2_AWS_62:This bucket is the access-log destination. Organization CloudTrail data events for it are in envs/security.
   bucket        = local.log_bucket_name
   force_destroy = false
 
