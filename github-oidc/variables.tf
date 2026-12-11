@@ -204,8 +204,7 @@ variable "deploy_actions" {
 
 variable "deploy_resource_arns" {
   type        = list(string)
-  default     = ["*"]
-  description = "Resources for deploy_actions. The default star is a starting point. Narrow it to the ARNs the pipeline changes. iam:PassRole does not use this list."
+  description = "Resources for deploy_actions. Required. The previous default was [\"*\"]. Set that value only to keep the old grant, and prefer a list of ARNs. iam:PassRole does not use this list."
 
   validation {
     condition = alltrue([

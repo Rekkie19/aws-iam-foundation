@@ -23,7 +23,10 @@ state_kms_key_arn = "arn:aws:kms:us-east-1:111111111111:key/00000000-0000-0000-0
 
 # Starting point. Replace with the actions this pipeline uses.
 # deploy_actions = ["ec2:DescribeInstances"]
-# deploy_resource_arns = ["*"]
+
+# Required. Configurations that relied on the old default must set this
+# before the next plan. ["*"] keeps the previous grant. A narrower list is better.
+deploy_resource_arns = ["*"]
 
 # No iam:PassRole until you list exact role ARNs.
 # pass_role_arns = []

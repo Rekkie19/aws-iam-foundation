@@ -43,7 +43,7 @@ Commit messages follow [Conventional Commits](https://www.conventionalcommits.or
 
 A pull request from a fork runs the same jobs. GitHub may hold the first run from a new fork until a maintainer approves Actions. The workflow has no repository secrets and no AWS role, so the approved run still cannot deploy. The Checkov SARIF upload runs only when the head repository is this repository, because a fork token cannot be granted `security-events: write`. A Checkov finding still fails the job.
 
-The workflow does not assume `gha-dev-plan` or `gha-dev-deploy`. Those roles are for a later apply workflow. This file is fmt, validate, TFLint, `terraform test`, Gitleaks, Checkov, Trivy, actionlint, and zizmor.
+The workflow does not assume `gha-dev-plan`, `gha-dev-deploy`, or `gha-prod-deploy`. Those roles are for a later apply workflow. This file is fmt, validate, TFLint, `terraform test`, Gitleaks, Checkov, Trivy, actionlint, and zizmor.
 
 After the workflow is on `main`, require these check names in branch protection. The names are the job names, including the matrix label:
 
@@ -55,6 +55,9 @@ After the workflow is on `main`, require these check names in branch protection.
 - `terraform (dev-power-user-boundary)`
 - `terraform (github-oidc)`
 - `terraform (gha-dev-boundary)`
+- `terraform (github-oidc-roles)`
+- `terraform (github-oidc-prod)`
+- `terraform (gha-prod-boundary)`
 - `gitleaks`
 - `checkov`
 - `trivy`

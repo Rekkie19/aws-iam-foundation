@@ -59,3 +59,5 @@ repos:
           - identity-center/tests
           - --skip-path
           - github-oidc/tests
+          - --skip-path
+          - github-oidc-prod/tests

@@ -18,7 +18,13 @@ sequenceDiagram
   STS-->>Runner: Credentials, one hour maximum
 ```
 
-The workflow sketch is [docs/github-oidc-workflow.md](../docs/github-oidc-workflow.md). It is not an active workflow. Milestone 8 adds `.github/workflows/`.
+The workflow sketch is [docs/github-oidc-workflow.md](../docs/github-oidc-workflow.md). It is not an active workflow. [`.github/workflows/pr-ci.yml`](../.github/workflows/pr-ci.yml) is static and does not assume these roles.
+
+The provider, the roles, and the inline policies live in [modules/github-oidc-roles](../modules/github-oidc-roles). This root calls that module. [`moved.tf`](moved.tf) keeps an already-applied state on the new addresses. The boundary policy stays at `module.boundary`.
+
+## Upgrade
+
+`deploy_resource_arns` no longer defaults to `["*"]`. A tfvars file that omitted it must set the variable before the next plan. `["*"]` keeps the previous grant. A list of ARNs is better. Role names, session length, trust subjects, and `GhaDevBoundary` are unchanged. The next plan against milestone 7 state should move the provider, both roles, the ReadOnlyAccess attachment, and the three inline policies. It should not destroy them.
 
 `example-org` and `example-repo` are placeholders. For a pipeline on this repository those values are `Rekkie19` and `aws-iam-foundation`. They belong in `terraform.tfvars`, which is gitignored. The workflow reads the role ARN from a repository variable and does not contain an account ID.
 
@@ -67,7 +73,7 @@ AWS no longer validates thumbprints for this issuer. It trusts the issuer throug
 
 The condition is `StringEquals` on `token.actions.githubusercontent.com:aud` and on the full `sub`. There is no `StringLike`. Validation rejects an empty org or repo and rejects `*` in the org, the repo, a ref, or an environment name.
 
-`deploy_actions` is a starting allowlist (describe a few EC2 and log calls, and bucket metadata). It is not the permission set these pipelines should keep. Replace it with the actions the dev stack uses, and narrow `deploy_resource_arns` from `*`. `iam:PassRole` is not in that list. `pass_role_arns` adds `iam:PassRole` only for explicit role ARNs, with no wildcard. The default is an empty list.
+`deploy_actions` is a starting allowlist (describe a few EC2 and log calls, and bucket metadata). It is not the permission set these pipelines should keep. Replace it with the actions the dev stack uses. `deploy_resource_arns` is required. `["*"]` keeps the grant the old default used to give. A list of ARNs is better. `iam:PassRole` is not in the action list. `pass_role_arns` adds `iam:PassRole` only for explicit role ARNs, with no wildcard. The default is an empty list.
 
 `ReadOnlyAccess` on the plan role is broader than the state prefix. It is the AWS managed read policy, so this root does not keep a second copy of every read action. Writes on that role are only `s3:PutObject` and `s3:DeleteObject` on `PREFIX*.tflock`, plus the KMS calls those writes need. The plan role cannot put the state object itself.
 
