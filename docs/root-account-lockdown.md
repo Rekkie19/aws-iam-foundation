@@ -71,7 +71,7 @@ Console path: account menu, **Account**, **Alternate contacts**. See [Update the
 
 ## 6. Billing alarm
 
-Create an alarm now, before Terraform exists, so a mistake during bootstrap is visible. Milestone 10 codifies the same control. Leave the manual alarm in place until that code has replaced it.
+Create an alarm now, before Terraform exists, so a mistake during bootstrap is visible. [`detection`](../detection) codifies the same control. Leave the manual alarm in place until that alarm is confirmed and the email subscription is accepted, then delete the manual one.
 
 Estimated-charges metrics are published in **us-east-1**, and only after billing alerts are enabled.
 
@@ -89,7 +89,7 @@ See [Create a billing alarm](https://docs.aws.amazon.com/AmazonCloudWatch/latest
 - [ ] Day-to-day administration waits for IAM Identity Center (roadmap milestone 6). Until then, root is used only to finish this checklist and to perform a task that [requires the root user](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_root-user.html#root-user-tasks).
 - [ ] Terraform applies do not use root.
 - [ ] Nobody else has the root password, the MFA devices, or a copy of an access key.
-- [ ] You have a personal reminder to treat a root sign-in as an exception. Organization CloudTrail and a root-activity alert arrive with milestone 10; until then, the console's recent root activity is the check.
+- [ ] You have a personal reminder to treat a root sign-in as an exception. The organization trail is in [`envs/security`](../envs/security). This repository does not ship that trail to CloudWatch Logs, so there is no separate root-activity alarm. Until you add one, the console's recent root activity is the check.
 
 ## After the organization exists
 
