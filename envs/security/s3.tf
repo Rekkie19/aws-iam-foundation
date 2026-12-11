@@ -87,8 +87,9 @@ resource "aws_s3_bucket_policy" "trail" {
   depends_on = [aws_s3_bucket_public_access_block.trail]
 }
 
-# Server access logs for the trail bucket. SSE-S3 is required: S3 log delivery
-# cannot write to a destination whose default encryption is SSE-KMS.
+# Server access logs for the trail bucket. This bucket is the destination, so
+# it does not log to itself.
+#trivy:ignore:AVD-AWS-0089
 resource "aws_s3_bucket" "access_logs" {
   #checkov:skip=CKV_AWS_145:S3 server access log delivery supports SSE-S3 only. SSE-KMS on this bucket can store logs under a key the account cannot read.
   #checkov:skip=CKV_AWS_144:Single-region access-log bucket. Logs are retained with the trail retention setting.
@@ -110,6 +111,9 @@ resource "aws_s3_bucket_versioning" "access_logs" {
   }
 }
 
+# S3 server access log delivery supports SSE-S3 only. A customer-managed key
+# on this bucket can store logs the account cannot read.
+#trivy:ignore:AVD-AWS-0132
 resource "aws_s3_bucket_server_side_encryption_configuration" "access_logs" {
   bucket = aws_s3_bucket.access_logs.id
 
