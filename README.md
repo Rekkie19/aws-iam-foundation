@@ -4,64 +4,81 @@ Secure AWS identity foundation, built with Terraform and operated from this repo
 
 The design uses AWS Organizations, IAM Identity Center for people, and GitHub Actions OpenID Connect (OIDC) for automation. There are no IAM users and no long-lived access keys. Preventive guardrails are service control policies (SCPs). Detective controls (an organization CloudTrail, GuardDuty, and IAM Access Analyzer) are delegated to a Security account. Terraform state lives in an encrypted, versioned S3 backend with locking.
 
-Milestone 2 is the state-backend bootstrap in [`bootstrap/state-backend`](bootstrap/state-backend). Milestone 4 is the organization root in [`organization`](organization). Milestone 5 is the service control policies in [`scps`](scps). Milestone 6 is IAM Identity Center in [`identity-center`](identity-center). Milestone 7 is the GitHub Actions OIDC provider and the dev plan and deploy roles in [`github-oidc`](github-oidc). Milestone 8 is the static pull-request workflow in [`.github/workflows/pr-ci.yml`](.github/workflows/pr-ci.yml). Milestone 9 is the prod deploy role in [`github-oidc-prod`](github-oidc-prod) and the GitHub environment named `prod`. Milestone 10 is organization CloudTrail, GuardDuty, and IAM Access Analyzer in [`envs/security`](envs/security), plus delegated administrator registration and the billing alarm in [`detection`](detection). The Terraform roots deploy only when you apply them. The workflow does not. The [roadmap](#roadmap) is the order of work. Complete the [root-account lockdown](docs/root-account-lockdown.md) before those applies.
+Milestone 2 is the state-backend bootstrap in [`bootstrap/state-backend`](bootstrap/state-backend). Milestone 4 is the organization root in [`organization`](organization). Milestone 5 is the service control policies in [`scps`](scps). Milestone 6 is IAM Identity Center in [`identity-center`](identity-center). Milestone 7 is the GitHub Actions OIDC provider and the dev plan and deploy roles in [`github-oidc`](github-oidc). Milestone 8 is the static pull-request workflow in [`.github/workflows/pr-ci.yml`](.github/workflows/pr-ci.yml). Milestone 9 is the prod deploy role in [`github-oidc-prod`](github-oidc-prod) and the GitHub environment named `prod`. Milestone 10 is organization CloudTrail, GuardDuty, and IAM Access Analyzer in [`envs/security`](envs/security), plus delegated administrator registration and the billing alarm in [`detection`](detection). Milestone 11 is this README: the architecture, the threat model, the break-glass procedure, and the deploy order. The Terraform roots deploy only when you apply them. The workflow does not. The [roadmap](#roadmap) is the order of work. Complete the [root-account lockdown](docs/root-account-lockdown.md) before those applies.
 
 ## Target architecture
 
-This diagram is the design the later milestones implement.
+This diagram is what milestones 1 through 10 built. The management account stays in the organization root. Security, Dev, and Prod are one account each, in the OU named on the diagram.
 
 ```mermaid
 flowchart TB
   engineer[Engineer]
   actions[GitHub Actions]
 
-  engineer -->|"Identity Center session"| idc[Permission sets]
-  actions -->|"OIDC for this repo and ref"| oidc[GitHub OIDC provider]
+  engineer -->|"SSO session, MFA"| idc[Identity Center permission sets]
+  actions -->|"OIDC, exact sub"| oidc[GitHub OIDC provider]
+
+  idc --> adminPs["Admin, one hour"]
+  idc --> auditPs[ReadOnly and SecurityAudit]
+  idc --> devPs["DevPowerUser plus boundary"]
 
   subgraph awsOrg [AWS Organization]
     mgmt[Management account]
+    alarm[Billing alarm]
+    state["S3 state, SSE-KMS, lockfile"]
 
-    subgraph securityOu [Security]
+    subgraph securityOu [Security OU]
       security[Security account]
     end
 
-    subgraph devOu [Workloads-Dev]
-      devAccounts[Dev workload accounts]
+    subgraph devOu [Workloads-Dev OU]
+      dev[Dev account]
     end
 
-    subgraph prodOu [Workloads-Prod]
-      prodAccounts[Prod workload accounts]
+    subgraph prodOu [Workloads-Prod OU]
+      prod[Prod account]
     end
   end
 
-  idc --> mgmt
-  idc --> security
-  idc --> devAccounts
-  idc --> prodAccounts
+  adminPs --> mgmt
+  auditPs --> security
+  devPs --> dev
+  devPs --> prod
 
-  oidc --> devRole[Dev deploy role]
-  oidc --> prodRole[Prod deploy role]
-  devRole --> devAccounts
-  prodRole --> prodAccounts
+  oidc --> planRole[gha-dev-plan]
+  oidc --> devRole[gha-dev-deploy]
+  oidc --> prodRole[gha-prod-deploy]
+  planRole --> devBoundary[GhaDevBoundary]
+  devRole --> devBoundary
+  prodRole --> prodBoundary[GhaProdBoundary]
+  devBoundary --> dev
+  prodBoundary --> prod
 
   mgmt -->|"SCP guardrails"| securityOu
   mgmt -->|"SCP guardrails"| devOu
   mgmt -->|"SCP guardrails"| prodOu
 
-  security -->|"delegated administrator"| detection["Org CloudTrail, GuardDuty, Access Analyzer"]
+  mgmt -->|"delegated administrator"| security
+  security --> detective["Org CloudTrail, GuardDuty, Access Analyzer"]
+  alarm --> mgmt
 
-  devRole --> state["S3 state bucket, SSE-KMS, lockfile"]
+  devRole --> state
   prodRole --> state
-  state --> kms["Customer-managed key, rotation on"]
 ```
 
-People sign in through IAM Identity Center and receive temporary credentials. GitHub Actions assumes a deploy role through OIDC. The trust policy will allow this repository only, and only the ref that should deploy. The production role is approval-gated by a GitHub environment named `prod`. SCPs apply to every OU, including Security. The Security account is the delegated administrator for the organization trail, GuardDuty, and Access Analyzer. Workloads do not run in the management account.
+An engineer signs in through IAM Identity Center and receives a permission set for one account. Admin lasts one hour and is the management-account and break-glass set. ReadOnly and SecurityAudit last four hours. SecurityAudit is for the Security account. DevPowerUser lasts four hours, wears `DevPowerUserBoundary`, and is refused in the management account. MFA is required at the Identity Center sign-in. That setting is in the console, recorded in [ADR-009](#adr-009-four-permission-sets-short-admin-sessions-group-assignments).
 
-The state bucket is versioned, encrypted with a customer-managed key, and locked with Terraform's S3 lockfile (`use_lockfile`). Server access logs go to a second bucket. The bootstrap apply is a local admin session, described under [Deployment](#deployment). The deploy roles are separate roots.
+GitHub Actions assumes a role through OIDC. The trust is `StringEquals` on the whole `sub` claim. `gha-dev-plan` trusts only `repo:ORG/REPO:pull_request`. `gha-dev-deploy` trusts `repo:ORG/REPO:ref:refs/heads/main` and `repo:ORG/REPO:environment:dev`. `gha-prod-deploy` trusts only `repo:ORG/REPO:environment:prod`. The prod subject is minted only after a reviewer approves the GitHub environment named `prod`. The dev plan and deploy roles wear `GhaDevBoundary`. The prod role wears `GhaProdBoundary`. The dev roles live in the dev account. The prod role lives in the prod account. [ADR-010](#adr-010-github-oidc-trust-is-an-exact-subject-split-into-plan-and-deploy) and [ADR-012](#adr-012-prod-deploy-trusts-only-the-prod-environment) record the subjects.
+
+The management account holds the organization, the SCPs, and Identity Center. The four guardrail policies attach to OUs, starting with Workloads-Dev. They deny leaving the organization, calling AWS as root, creating IAM users or access keys, public S3 ACLs, regions outside the allow list, and disabling CloudTrail, GuardDuty, AWS Config, or Access Analyzer. SCPs do not apply to the management account. Workloads stay in the workload accounts. [ADR-004](#adr-004-scps-are-guardrails) and [ADR-008](#adr-008-guardrails-are-a-separate-root-attached-to-ous-and-tested-offline) record that split.
+
+The management account registers the Security account as delegated administrator. The organization trail, GuardDuty, and the external-access analyzer then run in the Security account. The billing alarm stays in the management account, in us-east-1, because that is where `EstimatedCharges` is published. [ADR-013](#adr-013-detective-controls-are-two-roots-one-per-account) records the two roots.
+
+Terraform state lives in an S3 bucket in the management account. The bucket is versioned, blocks public access, and is encrypted with a customer-managed key that rotates. Locking is the S3 lockfile (`use_lockfile`). A second bucket holds server access logs with SSE-S3. The organization trail records data events for both buckets. The dev and prod deploy roles can reach that state. The bootstrap apply is a local admin session, described under [Deployment](#deployment).
 
 ## Architecture decisions
 
-These decisions are accepted for the design. Milestone 2 implements ADR-005. Milestone 4 implements ADR-003 and ADR-007. Milestone 5 implements ADR-004 and ADR-008. Milestone 6 implements ADR-009. Milestone 7 implements ADR-010. Milestone 8 implements ADR-011. Milestone 9 implements ADR-012. Milestone 10 implements ADR-013. The others are still ahead.
+These decisions are accepted and implemented. Milestone 2 implements ADR-005. Milestone 4 implements ADR-003 and ADR-007. Milestone 5 implements ADR-004 and ADR-008. Milestone 6 implements ADR-009. Milestone 7 implements ADR-010. Milestone 8 implements ADR-011. Milestone 9 implements ADR-012. Milestone 10 implements ADR-013. ADR-001, ADR-002, and ADR-006 are the choices those roots carry out. The threat model, the break-glass procedure, and the deploy order stay in this README, where the placeholders were.
 
 ### ADR-001: People use Identity Center
 
@@ -181,7 +198,7 @@ There is still no deploy workflow. These roots are applied with an SSO admin ses
 
 ## Security model
 
-Milestone 11 completes this STRIDE-lite assessment: abuse cases, existing controls, and residual risk. The notes below are the frame. They do not mean the controls exist yet, and they do not record accepted risk.
+This is the STRIDE-lite model for the foundation as built. Each row names a threat to this repository and the control that addresses it. Residual risk is the part that stays with the owner, or that this repository does not implement. Workload application security stays out of scope, as noted at the end.
 
 ### Assets
 
@@ -210,14 +227,25 @@ Milestone 11 completes this STRIDE-lite assessment: abuse cases, existing contro
 
 ### STRIDE-lite
 
-| Category | What milestone 11 will examine | Status |
-| --- | --- | --- |
-| Spoofing | OIDC `sub` too wide; Identity Center federation; confused deputy on the deploy role | Open |
-| Tampering | State object, SCP documents, workflow files, lock file | Open |
-| Repudiation | Root sign-in, deploy-role sessions, production approvals, CloudTrail integrity | Open |
-| Information disclosure | State bucket, CI logs, plan output, tfvars, Access Analyzer findings | Open |
-| Denial of service | SCP that blocks remediation, disabled trail or GuardDuty, state lock stuck, surprise spend | Open |
-| Elevation of privilege | Wildcard permission sets, root access keys, ability to edit trust policies or workflows without review | Open |
+| Category | Threat | Control | Residual risk |
+| --- | --- | --- | --- |
+| Spoofing | A workflow in another repository, or a wildcard `sub`, assumes a deploy role. | Trust is `StringEquals` on the full subject. Wildcards in the org, repo, ref, or environment fail the plan. See [modules/github-oidc-roles](modules/github-oidc-roles) and [ADR-010](#adr-010-github-oidc-trust-is-an-exact-subject-split-into-plan-and-deploy). | The owner still types the org and repo into gitignored tfvars. A typo that names the wrong repository is a real trust. |
+| Spoofing | A fork pull request, or `pull_request_target`, runs untrusted code with a deploy token or a write-capable GitHub token. | `gha-dev-plan` trusts only `pull_request` and is read-only. The deploy roles do not trust pull requests. CI uses `pull_request`, never `pull_request_target`, and has no AWS credentials. See [ADR-011](#adr-011-pull-request-ci-is-static-and-does-not-use-pull_request_target) and [`.github/workflows/pr-ci.yml`](.github/workflows/pr-ci.yml). | A maintainer can still approve Actions on a fork. That run cannot assume a deploy role. A later deploy workflow must keep the same event. |
+| Spoofing | Someone presents a token for the prod role without a review. | `gha-prod-deploy` trusts only `repo:ORG/REPO:environment:prod`. The GitHub environment requires `@Rekkie19`, blocks self-review, and allows `main` only. See [ADR-012](#adr-012-prod-deploy-trusts-only-the-prod-environment) and [docs/github-environments.md](docs/github-environments.md). | The environment is created by hand. Until those settings exist, GitHub will not mint the subject, and the role cannot be assumed. |
+| Tampering | Someone overwrites or publishes the Terraform state. | The state bucket uses a customer-managed key with rotation, versioning, Block Public Access, TLS, and a deny for uploads that name another key. The trail records data events for that bucket and its access-log bucket. See [bootstrap/state-backend](bootstrap/state-backend) and [ADR-005](#adr-005-remote-state-is-encrypted-versioned-and-locked-with-an-s3-lockfile). | The bucket is single-region. A principal who can already write the key can still change state. `GhaProdBoundary` denies deleting state object versions. The dev boundary does not add that deny. |
+| Tampering | A pull request changes an SCP, a trust policy, or a workflow and it merges without review. | [`.github/CODEOWNERS`](.github/CODEOWNERS) names `@Rekkie19` for every path. CI runs fmt, validate, TFLint, `terraform test`, Gitleaks, Checkov, Trivy, actionlint, and zizmor. SCP documents are tested offline in [scps/tests](scps/tests). | Branch protection is set by hand. CODEOWNERS does nothing until a ruleset requires code-owner review. The check names are listed under [Deployment](#deployment). |
+| Tampering | Two applies write the same state at once. | Every remote root sets `use_lockfile = true`. Terraform writes a `.tflock` object and uses S3 conditional writes. | A stuck lock is cleared by deleting that object after you know the other apply has stopped. Noncurrent lock versions expire after 90 days. |
+| Repudiation | A root sign-in, a deploy-role session, or a production approval has no record. | The organization trail is multi-region, includes global service events, and validates log files. It is encrypted with a customer-managed key. See [envs/security/cloudtrail.tf](envs/security/cloudtrail.tf) and [ADR-013](#adr-013-detective-controls-are-two-roots-one-per-account). Prod applies wait on the GitHub environment review, which GitHub records in the deployment history. | The trail stays in S3. There is no CloudWatch alarm for root sign-in. The console's recent root activity is the check, as [docs/root-account-lockdown.md](docs/root-account-lockdown.md) says. |
+| Repudiation | Someone disables the trail, or changes a log object, and the gap is invisible. | Log file validation is on. SCPs `foundation-deny-disable-security-services` deny stopping or deleting the trail, GuardDuty, AWS Config, and Access Analyzer. The same denies are in `GhaDevBoundary`, `GhaProdBoundary`, and `DevPowerUserBoundary`. See [scps/policies.tf](scps/policies.tf). | SCPs do not apply to the management account. An Admin session there can still change the trail's delegated admin. The exempt principal list can skip the security-service deny in member accounts. |
+| Information disclosure | The state bucket, a plan, or a tfvars file leaks account IDs, the KMS key ARN, or resource names. | The bucket blocks public access and denies non-TLS reads. `*.tfvars`, `backend.hcl`, plans, and state are gitignored. Examples use placeholders. Gitleaks scans full history in CI. Sensitive outputs are marked sensitive. | Anything pushed to a public branch stays public. State still contains resource identifiers. Do not paste a plan or `terraform output` into a pull request. |
+| Information disclosure | A pull-request log or a fork job prints credentials. | [`.github/workflows/pr-ci.yml`](.github/workflows/pr-ci.yml) has no secrets, no OIDC permission, and no AWS role. The role ARN for prod is a GitHub environment variable, not a repository variable, so pull-request jobs cannot read it. See [docs/github-environments.md](docs/github-environments.md). | A future deploy workflow that prints `terraform output` or a plan will show resource names. Keep that job off `pull_request`. |
+| Information disclosure | A workload account shares a bucket or a role with an outsider and nobody notices. | The organization external-access analyzer runs in the Security account. See [envs/security/access_analyzer.tf](envs/security/access_analyzer.tf). | The unused-access analyzer is off. Findings are reviewed by a person with SecurityAudit. This repository does not page on them. |
+| Denial of service | An SCP blocks the change that would repair an account. | Attachments start on Workloads-Dev. The region and security-service denies accept an explicit role ARN exemption. Leaving the organization, root calls, IAM users, access keys, and public ACLs have no exemption. Admin in the management account can change the SCP, because SCPs do not apply there. See [ADR-008](#adr-008-guardrails-are-a-separate-root-attached-to-ous-and-tested-offline) and [Break-glass procedure](#break-glass-procedure). | A bad policy attached to every OU at once is still possible if someone fills every OU id on the first apply. The example attaches Dev only. |
+| Denial of service | The trail or GuardDuty is turned off, or a new account never enrolls. | The SCP and the boundaries deny the disable APIs. GuardDuty organization configuration sets `auto_enable_organization_members` to `ALL`. See [envs/security/guardduty.tf](envs/security/guardduty.tf). | The management account is outside the SCP. S3 protection is billed per million events in every enrolled account. Turn it off before a busy account makes that charge a surprise. |
+| Denial of service | A mistake during bootstrap spends money before anyone looks. | [`detection`](detection) alarms on `AWS/Billing` `EstimatedCharges` in us-east-1 and publishes to an encrypted SNS topic. The hand-made alarm from root lockdown covers the gap before that apply. See [ADR-006](#adr-006-detective-controls-live-in-the-security-account). | Receive Billing Alerts is a console checkbox. The email subscription must be confirmed. The threshold is chosen in tfvars. Two alarms on the same address notify twice until the hand-made one is deleted. |
+| Elevation of privilege | A deploy role or DevPowerUser creates an IAM user, an access key, or a role that can pass a wider role. | The foundation creates no IAM users. SCPs deny `iam:CreateUser` and access keys. `iam:PassRole` on the deploy roles is an explicit ARN list. DevPowerUser denies roles that do not wear `DevPowerUserBoundary`. See [identity-center/boundary/dev-power-user-boundary.json](identity-center/boundary/dev-power-user-boundary.json) and [ADR-010](#adr-010-github-oidc-trust-is-an-exact-subject-split-into-plan-and-deploy). | `deploy_resource_arns` has no default. The owner can still set it to `["*"]` in tfvars. Prod denies that empty list, and the same choice is available there. |
+| Elevation of privilege | Root credentials or a root access key become a standing admin path. | Root lockdown requires a unique password, two phishing-resistant MFA devices, and no access keys. SCPs deny root calls in member accounts. Applies use an SSO or assumed-role admin session. See [docs/root-account-lockdown.md](docs/root-account-lockdown.md) and [ADR-001](#adr-001-people-use-identity-center). | The management-account root is outside the SCP. Member-account root credentials are removed by the centralized root access step, which is still manual. A stolen hardware key plus the password is still root. |
+| Elevation of privilege | Someone edits a trust policy or a workflow and grants themselves a wider subject. | The subjects are validated in Terraform. CI and CODEOWNERS review the change. Prod still needs the environment approval even after the trust is correct. | A direct push to `main` skips the pull request if branch protection is off. Turn the checks on before the first real apply. |
 
 ### Out of scope for this model
 
@@ -254,24 +282,24 @@ Present:
 ├── envs
 │   └── security            # organization trail, GuardDuty, Access Analyzer
 ├── github-oidc             # GitHub OIDC provider and dev plan/deploy roles
+│   └── modules
+│       └── gha-dev-boundary
 ├── github-oidc-prod        # prod deploy role, environment:prod only
+│   └── modules
+│       └── gha-prod-boundary
+├── identity-center         # permission sets, groups, and assignments
+│   └── modules
+│       └── dev-power-user-boundary
+├── LICENSE
 ├── modules
 │   └── github-oidc-roles   # shared OIDC provider and role logic
-├── identity-center         # permission sets, groups, and assignments
-├── LICENSE
 ├── organization            # organization, OUs, and member accounts
 ├── README.md
 ├── scps                    # SCP guardrails and offline tests
 └── SECURITY.md
 ```
 
-Planned, and created by the milestone that fills them:
-
-```text
-docs/                       # threat model still belongs to milestone 11
-```
-
-`.terraform.lock.hcl` files are committed next to the configuration that selects providers. State, `.terraform/` directories, plans, and `*.tfvars` are ignored. See [.gitignore](.gitignore).
+`.terraform.lock.hcl` files are committed next to the configuration that selects providers. State, `.terraform/` directories, plans, and `*.tfvars` are ignored. See [.gitignore](.gitignore). The threat model, the break-glass procedure, and the deploy order are in this README.
 
 ## Prerequisites
 
@@ -280,14 +308,28 @@ docs/                       # threat model still belongs to milestone 11
 - Two phishing-resistant MFA devices for root (FIDO2 security keys or passkeys), stored apart from each other.
 - A password manager for the root password.
 - Terraform 1.10 or later (the S3 lockfile needs it), AWS CLI v2, and Git.
-- An SSO session or assumed-role admin profile for applies from the management account. The root user is the wrong credential for those applies.
+- An SSO session or assumed-role admin profile for each account you apply in. The root user is the wrong credential for those applies.
 - Three email addresses that can receive mail and are not already AWS accounts, one each for Security, Dev, and Prod.
 - Admin access to this GitHub repository, so the OIDC trust, the `prod` environment, and branch protection can be configured.
 - No IAM user and no access keys. Do not create either one to unblock Terraform.
 
-Identity Center arrives in a later milestone. The state-backend and organization applies use a short-lived management-account session.
+The state-backend and organization applies use a short-lived management-account session. After Identity Center exists, later applies use an SSO permission set in the account that owns the root.
 
 ## Deployment
+
+Apply the roots in this order. Each apply uses an SSO session or an assumed-role admin profile in the account named on that step. The root user is never that session. Copy `terraform.tfvars.example` and `backend.hcl.example`, edit them locally, and leave the real values gitignored. Run `terraform test` before the plan wherever a root has tests. The commands below are the same sequence.
+
+1. [`bootstrap/state-backend`](bootstrap/state-backend), in the management account, on local state. Migrate that state into the bucket when the bucket exists.
+2. [`organization`](organization), in the management account. State key `organization/terraform.tfstate`.
+3. [`scps`](scps), in the management account. State key `scps/terraform.tfstate`. Attach Workloads-Dev first.
+4. [`identity-center/modules/dev-power-user-boundary`](identity-center/modules/dev-power-user-boundary) in each workload account that will receive DevPowerUser, then [`identity-center`](identity-center) from the management account. State key `identity-center/terraform.tfstate`.
+5. [`github-oidc`](github-oidc), in the dev account. State key `github-oidc/terraform.tfstate`.
+6. [`github-oidc-prod`](github-oidc-prod), in the prod account, after the GitHub environment `prod` exists. State key `github-oidc-prod/terraform.tfstate`.
+7. [`envs/security`](envs/security), in the Security account, with `create_organization_resources` false. State key `envs/security/terraform.tfstate`.
+8. [`detection`](detection), in the management account, in us-east-1. State key `detection/terraform.tfstate`.
+9. [`envs/security`](envs/security) again, with `create_organization_resources` true.
+
+Then complete the [repository settings and the post-apply checks](#repository-settings-and-post-apply-checks).
 
 ### Bootstrap the state backend
 
@@ -471,27 +513,92 @@ terraform apply tfplan
 
 Confirm the billing email and turn on Receive Billing Alerts if that lockdown item is still open. Set `create_organization_resources` to true and apply `envs/security` again. Delete the hand-made billing alarm after this one is confirmed, so the address is not notified twice.
 
-### Later milestones
+### Repository settings and post-apply checks
 
-1. Open pull requests for each milestone. Review the plan in the pull request. Do not paste secrets, account IDs, or state into the discussion.
-2. Apply non-production changes from the dev deploy role after the OIDC role exists.
-3. Apply production from the GitHub environment `prod` after a required reviewer approves the run.
+These are manual. Nothing in this repository turns them on, and CI has no AWS credentials and no deploy workflow.
 
-[`.github/workflows/pr-ci.yml`](.github/workflows/pr-ci.yml) is the static check. It does not assume an AWS role and it does not apply. Applies stay manual and local until a later workflow assumes `gha-dev-deploy` or `gha-prod-deploy`. Production approval is a required reviewer on the GitHub environment `prod`.
+**Branch protection on `main`.** Require a pull request, require review from code owners, and require these status checks. The names are the job names in [`.github/workflows/pr-ci.yml`](.github/workflows/pr-ci.yml), including the matrix label. [CONTRIBUTING.md](CONTRIBUTING.md) is the same list.
+
+- `fmt`
+- `terraform (state-backend)`
+- `terraform (organization)`
+- `terraform (scps)`
+- `terraform (identity-center)`
+- `terraform (dev-power-user-boundary)`
+- `terraform (github-oidc)`
+- `terraform (gha-dev-boundary)`
+- `terraform (github-oidc-roles)`
+- `terraform (github-oidc-prod)`
+- `terraform (gha-prod-boundary)`
+- `terraform (security)`
+- `terraform (detection)`
+- `gitleaks`
+- `checkov`
+- `trivy`
+- `actionlint`
+- `zizmor`
+
+**GitHub environment `prod`.** Create it in the repository settings with the name `prod`. A name of `production` does not match the trust policy. Required reviewer `@Rekkie19`. Prevent self-review. Deployment branches limited to `main`. Set the environment variable `AWS_PROD_DEPLOY_ROLE_ARN` to the prod role ARN. That value is a variable, not a secret, and it stays off repository variables so pull-request jobs cannot read it. The full list is [docs/github-environments.md](docs/github-environments.md). There is still no workflow that assumes the role. [docs/github-oidc-workflow.md](docs/github-oidc-workflow.md) is the sketch.
+
+**Identity Center.** In the console, require MFA on every sign-in, with authenticator apps or security keys. Confirm the Admin assignment is the group you intend, and that DevPowerUser is not assigned in the management account.
+
+**Billing and detection.** In the management account, Billing preferences, turn on Receive Billing Alerts. Confirm the SNS email subscription for the alarm in [`detection`](detection). After that alarm has fired a test or you have seen it in CloudWatch, delete the hand-made alarm from root lockdown so the same address is not notified twice. In the Security account, read the GuardDuty S3 protection cost before a workload account starts generating a lot of S3 events. S3 protection is on by default and is billed per million events in every enrolled account. The other GuardDuty plans stay off. The unused-access analyzer stays off unless you set the flag.
+
+**Member-account roots.** After the organization exists, enable centralized root access and remove member-account root credentials, as [docs/root-account-lockdown.md](docs/root-account-lockdown.md) describes.
+
+Day-to-day changes still go through a pull request. Review the plan in the pull request. Do not paste secrets, account IDs, or state into the discussion. [`.github/workflows/pr-ci.yml`](.github/workflows/pr-ci.yml) is the static check. It does not assume an AWS role and it does not apply. A non-production apply can use `gha-dev-deploy` only after a workflow exists that assumes it. A production apply uses `gha-prod-deploy` only from the GitHub environment `prod`, after the required reviewer approves the run. Until those workflows exist, applies stay on the SSO sessions in the order above.
 
 ## Break-glass procedure
 
-This procedure is a placeholder. It is not operational, and there is no break-glass role yet. Milestone 5 can exempt an IAM role ARN from the region restriction and from the security-service deny. That role is not created here. Milestone 6 adds a one-hour Admin permission set for management and break-glass use. The console MFA requirement and the rest of this procedure are still ahead.
+Break-glass is a short, recorded exception. The standing path is an Identity Center permission set for people and a GitHub OIDC role for automation. There is no separate break-glass role. The one-hour Admin permission set is the break-glass session. Root is the last resort, and only for a task AWS documents as requiring root, or when Identity Center itself cannot be used. The control on that credential is the [root-account lockdown checklist](docs/root-account-lockdown.md). Keep that checklist as a manual list. Do not paste evidence from it into git.
 
-Milestone 11 replaces this section with the real procedure. That write-up will define:
+### When it is justified
 
-- The conditions that justify break-glass (Identity Center unavailable, deploy role unusable, SCP blocking remediation), and the conditions that do not.
-- Who holds the password and who holds MFA, when more than one operator exists.
-- The maximum session length and the ticket or notification required before use.
-- How the session is identified in CloudTrail afterward.
-- How credentials are rotated and how the incident is closed.
+Use break-glass when one of these is true:
 
-Until Identity Center exists, the only emergency credential is the management-account root user. Use it only for tasks that require root, then sign out. The lockdown checklist is the control on that credential. Milestones 2 and 4 apply with a separate short-lived management-account session. Later applies move to the Identity Center permission sets and the OIDC deploy roles.
+- Identity Center is unavailable and the change cannot wait.
+- The deploy role cannot be assumed and the change cannot wait for a fix to the trust or the workflow.
+- An SCP in a member account is blocking the remediation, and the repair is a change to that SCP from the management account.
+- The task is one that [requires the root user](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_root-user.html#root-user-tasks).
+
+A normal Terraform apply, a wish to skip the prod reviewer, reading logs, or a slow pull request are not break-glass. Read logs with ReadOnly or SecurityAudit. Change an SCP with the Admin set, in the open, and then return to the usual path.
+
+### Who can use it
+
+The repository owner, and anyone assigned the Admin group in Identity Center. Admin is `AdministratorAccess` for one hour, from [`identity-center`](identity-center). It is intended for the management account and for this procedure.
+
+The root password stays in a password manager. The MFA devices are phishing-resistant hardware keys or passkeys, two of them, stored apart. When a second operator exists, one person does not hold both the password and every MFA device. That split is in the lockdown checklist.
+
+The SCP exemption list can name an IAM role ARN for the region restriction and for the security-service deny. This repository does not create that role. Do not invent one during an incident.
+
+### How to sign in
+
+1. Prefer the Admin permission set. Sign in through IAM Identity Center with MFA. Pick the management account, or the member account that holds the resource, and the Admin set. The session lasts one hour. SCPs still apply in member accounts. They do not apply in the management account.
+2. Use the management-account root user only when step 1 cannot do the task. Sign in with the hardware MFA device, in a private browser session, and confirm the account name before you change anything. Sign out when the task is done. Do not create an access key.
+
+### During the session
+
+Write down the reason, the account, the principal, and the start time in a private note before you change anything. That note stays out of this repository.
+
+Change only what the incident requires. Do not create an IAM user, an access key, or a standing admin role. Do not stop or delete CloudTrail, GuardDuty, or Access Analyzer. Do not widen an OIDC subject to get the deploy role working. Do not commit tfvars, state, a plan, or an account ID.
+
+Leave the session at one hour. Sign out when the change is made. If the repair is an SCP or a trust policy, put the same change in a pull request so the next apply does not revert it.
+
+### How to detect and review it
+
+The organization trail in [`envs/security`](envs/security) records management events in every region, including global service events, with log file validation. Look up the principal and the time window in that trail. In the Security account, review GuardDuty findings for the same window. The external-access analyzer is the check for a resource that became shared during the session.
+
+A root sign-in is a global event on that trail. This repository does not ship the trail to CloudWatch Logs, so there is no separate root-activity alarm. Also look at recent root activity in the management-account console, as the lockdown checklist says.
+
+If the session also changed GitHub (a workflow, a branch rule, or the `prod` environment), review the GitHub audit log for the same window.
+
+### Rotate credentials and record the incident
+
+If the session was the Admin permission set and the token did not leave the operator's machine, the one-hour expiry is the bound. Sign out. If the token may have been copied, revoke the Identity Center session and remove the person from the Admin group until you know what happened.
+
+If root was used for an unplanned sign-in, confirm the access-key list is still empty, confirm both MFA devices still work, and rotate the root password if the password may have been exposed. Do not create a key to "check" anything.
+
+Record the incident privately: who signed in, why, which account, what changed, what you found in CloudTrail and GuardDuty, and what you rotated. Close the note when that review is done. A planned break-glass that followed this section still gets a note. An unplanned root sign-in is an incident even if nothing was changed.
 
 ## Roadmap
 
@@ -505,9 +612,9 @@ Until Identity Center exists, the only emergency credential is the management-ac
 - [x] 6. IAM Identity Center permission sets
 - [x] 7. GitHub OIDC provider and scoped dev deploy role
 - [x] 8. Pull-request CI workflow running plan and security scans
-- [x] 9. Prod role and approval-gated `production` environment
+- [x] 9. Prod role and approval-gated `prod` environment
 - [x] 10. Organization CloudTrail, GuardDuty, Access Analyzer, and billing alarm
-- [ ] 11. Finished README and threat model
+- [x] 11. Finished README and threat model
 
 ## Working in this repo
 
