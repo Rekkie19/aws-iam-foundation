@@ -40,10 +40,10 @@ No release is tagged yet. Security fixes land on the default branch.
 
 **OIDC only for automation.** GitHub Actions assumes an AWS role with OpenID Connect. The trust policy is limited to this repository and to the branch or GitHub Environment that is allowed to deploy. Workflows do not store static AWS credentials. Actions are pinned to a full commit SHA when workflows are added.
 
-**Least privilege.** Permission sets and deploy roles grant only the actions the current milestone needs. SCPs add a deny guardrail on top of those grants. The production deploy role is assumed only from an approval-gated `production` environment. Human access goes through IAM Identity Center. The foundation does not create IAM users or long-lived keys.
+**Least privilege.** Permission sets and deploy roles grant only the actions the current milestone needs. SCPs add a deny guardrail on top of those grants. The production deploy role is assumed only from an approval-gated GitHub environment named `prod`. Human access goes through IAM Identity Center. The foundation does not create IAM users or long-lived keys.
 
 **Root stays offline.** The management-account root user is protected by the [root lockdown checklist](docs/root-account-lockdown.md) and is not used for day-to-day administration or for Terraform applies.
 
-**Detection is delegated.** Organization CloudTrail, GuardDuty, and IAM Access Analyzer are delegated to the Security account once that milestone lands. A billing alarm is part of the same baseline so unexpected spend is visible.
+**Detection is delegated.** Organization CloudTrail, GuardDuty, and IAM Access Analyzer are defined in [`envs/security`](envs/security) and delegated to the Security account from [`detection`](detection). The billing alarm in that same management-account root watches estimated charges. Apply both with an SSO admin session, not with the root user.
 
 **State is protected.** The remote state backend is encrypted with a customer-managed key, versioned, and blocked from public access. Locking uses Terraform's S3 lockfile (`use_lockfile`). Plans are reviewed before apply.

@@ -166,6 +166,38 @@ updates:
           - "*"
 
   - package-ecosystem: terraform
+    directory: /envs/security
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      terraform:
+        patterns:
+          - "*"
+
+  - package-ecosystem: terraform
+    directory: /detection
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      terraform:
+        patterns:
+          - "*"
+
+  - package-ecosystem: terraform
     directory: /organization
     schedule:
       interval: weekly

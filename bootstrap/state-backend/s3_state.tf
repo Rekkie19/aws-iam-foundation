@@ -1,6 +1,6 @@
 resource "aws_s3_bucket" "state" {
   #checkov:skip=CKV_AWS_144:Single-region bootstrap. Versioning with 90-day noncurrent retention is the recovery control. A replica would be a second copy of Terraform state.
-  #checkov:skip=CKV2_AWS_62:Event notifications are not the audit path. Server access logs cover this bucket now. Organization CloudTrail data events are milestone 10.
+  #checkov:skip=CKV2_AWS_62:Event notifications are not the audit path. Server access logs cover this bucket. Organization CloudTrail data events for this bucket are in envs/security.
   bucket        = local.state_bucket_name
   force_destroy = false
 

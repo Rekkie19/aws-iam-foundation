@@ -1,0 +1,12 @@
+# Copy to terraform.tfvars (gitignored).
+# 111111111111 stands in for the management account. 333333333333 stands in
+# for the Security account. billing-alerts@example.com is not a mailbox.
+
+aws_region          = "us-east-1"
+aws_account_id      = "111111111111"
+security_account_id = "333333333333"
+name_prefix         = "example-foundation"
+
+# USD. The lockdown checklist starts near 10. Raise it when you know the baseline.
+billing_alarm_threshold = 10
+billing_alarm_email     = "billing-alerts@example.com"

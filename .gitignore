@@ -40,6 +40,8 @@ scps/backend.hcl
 identity-center/backend.hcl
 github-oidc/backend.hcl
 github-oidc-prod/backend.hcl
+envs/security/backend.hcl
+detection/backend.hcl
 
 # Local secrets and cloud credentials
 .env

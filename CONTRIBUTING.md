@@ -58,6 +58,8 @@ After the workflow is on `main`, require these check names in branch protection.
 - `terraform (github-oidc-roles)`
 - `terraform (github-oidc-prod)`
 - `terraform (gha-prod-boundary)`
+- `terraform (security)`
+- `terraform (detection)`
 - `gitleaks`
 - `checkov`
 - `trivy`

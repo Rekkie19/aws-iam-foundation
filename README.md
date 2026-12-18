@@ -4,7 +4,7 @@ Secure AWS identity foundation, built with Terraform and operated from this repo
 
 The design uses AWS Organizations, IAM Identity Center for people, and GitHub Actions OpenID Connect (OIDC) for automation. There are no IAM users and no long-lived access keys. Preventive guardrails are service control policies (SCPs). Detective controls (an organization CloudTrail, GuardDuty, and IAM Access Analyzer) are delegated to a Security account. Terraform state lives in an encrypted, versioned S3 backend with locking.
 
-Milestone 2 is the state-backend bootstrap in [`bootstrap/state-backend`](bootstrap/state-backend). Milestone 4 is the organization root in [`organization`](organization). Milestone 5 is the service control policies in [`scps`](scps). Milestone 6 is IAM Identity Center in [`identity-center`](identity-center). Milestone 7 is the GitHub Actions OIDC provider and the dev plan and deploy roles in [`github-oidc`](github-oidc). Milestone 8 is the static pull-request workflow in [`.github/workflows/pr-ci.yml`](.github/workflows/pr-ci.yml). Milestone 9 is the prod deploy role in [`github-oidc-prod`](github-oidc-prod) and the GitHub environment named `prod`. The Terraform roots deploy only when you apply them. The workflow does not. The [roadmap](#roadmap) is the order of work. Complete the [root-account lockdown](docs/root-account-lockdown.md) before those applies.
+Milestone 2 is the state-backend bootstrap in [`bootstrap/state-backend`](bootstrap/state-backend). Milestone 4 is the organization root in [`organization`](organization). Milestone 5 is the service control policies in [`scps`](scps). Milestone 6 is IAM Identity Center in [`identity-center`](identity-center). Milestone 7 is the GitHub Actions OIDC provider and the dev plan and deploy roles in [`github-oidc`](github-oidc). Milestone 8 is the static pull-request workflow in [`.github/workflows/pr-ci.yml`](.github/workflows/pr-ci.yml). Milestone 9 is the prod deploy role in [`github-oidc-prod`](github-oidc-prod) and the GitHub environment named `prod`. Milestone 10 is organization CloudTrail, GuardDuty, and IAM Access Analyzer in [`envs/security`](envs/security), plus delegated administrator registration and the billing alarm in [`detection`](detection). The Terraform roots deploy only when you apply them. The workflow does not. The [roadmap](#roadmap) is the order of work. Complete the [root-account lockdown](docs/root-account-lockdown.md) before those applies.
 
 ## Target architecture
 
@@ -61,7 +61,7 @@ The state bucket is versioned, encrypted with a customer-managed key, and locked
 
 ## Architecture decisions
 
-These decisions are accepted for the design. Milestone 2 implements ADR-005. Milestone 4 implements ADR-003 and ADR-007. Milestone 5 implements ADR-004 and ADR-008. Milestone 6 implements ADR-009. Milestone 7 implements ADR-010. Milestone 8 implements ADR-011. Milestone 9 implements ADR-012. The others are still ahead.
+These decisions are accepted for the design. Milestone 2 implements ADR-005. Milestone 4 implements ADR-003 and ADR-007. Milestone 5 implements ADR-004 and ADR-008. Milestone 6 implements ADR-009. Milestone 7 implements ADR-010. Milestone 8 implements ADR-011. Milestone 9 implements ADR-012. Milestone 10 implements ADR-013. The others are still ahead.
 
 ### ADR-001: People use Identity Center
 
@@ -87,11 +87,11 @@ State is not committed. The backend bucket is encrypted with a customer-managed 
 
 Locking uses Terraform's native S3 lockfile (`use_lockfile = true`), which needs Terraform 1.10 or later. Terraform writes a `.tflock` object beside the state object and relies on S3 conditional writes. DynamoDB locking is deprecated in Terraform and this foundation does not create a lock table: one less datastore, and the lock is covered by the same bucket policy as the state. Noncurrent versions, including lock-object versions, expire after 90 days, with the five newest retained.
 
-The bootstrap root module is applied once with local state, then its own state can be migrated into the bucket. See [bootstrap/state-backend](bootstrap/state-backend). Server access logs for the state bucket go to a second bucket encrypted with SSE-S3, because S3 log delivery does not support an SSE-KMS destination. Organization CloudTrail data events for both buckets remain milestone 10.
+The bootstrap root module is applied once with local state, then its own state can be migrated into the bucket. See [bootstrap/state-backend](bootstrap/state-backend). Server access logs for the state bucket go to a second bucket encrypted with SSE-S3, because S3 log delivery does not support an SSE-KMS destination. Organization CloudTrail data events for both buckets are recorded by the trail in [`envs/security`](envs/security).
 
 ### ADR-006: Detective controls live in the Security account
 
-Organization CloudTrail, GuardDuty, and IAM Access Analyzer use a delegated administrator in the Security account. A billing alarm watches estimated charges so a mistake during bootstrap is visible before the organization trail exists. The alarm is created by hand during root lockdown and codified in milestone 10.
+Organization CloudTrail, GuardDuty, and IAM Access Analyzer use a delegated administrator in the Security account. A billing alarm watches estimated charges so a mistake during bootstrap is visible before the organization trail exists. The alarm is created by hand during root lockdown and codified in milestone 10. ADR-013 records how that split is applied.
 
 ### ADR-007: Member accounts are created here and closed by hand
 
@@ -103,7 +103,7 @@ Each member account is created with `iam_user_access_to_billing = DENY` and `rol
 
 Account creation is serialized, and each account may take many minutes. The resource timeout is 60 minutes. Email addresses are required sensitive variables with no defaults.
 
-The organization uses feature set `ALL` and enables service control policies and tag policies. Trusted access is turned on for CloudTrail, GuardDuty, IAM Identity Center, IAM Access Analyzer, and AWS Config. That switch does not create a trail, a detector, an analyzer, a recorder, or an Identity Center instance. Those remain later milestones. Tag policies are enabled so one can be attached later; until a policy is attached, nothing is enforced.
+The organization uses feature set `ALL` and enables service control policies and tag policies. Trusted access is turned on for CloudTrail, GuardDuty, IAM Identity Center, IAM Access Analyzer, and AWS Config. That switch does not create a trail, a detector, an analyzer, a recorder, or an Identity Center instance. Milestone 10 adds the trail, the detector, and the analyzer without creating the organization again. AWS Config remains later. Tag policies are enabled so one can be attached later; until a policy is attached, nothing is enforced.
 
 ### ADR-008: Guardrails are a separate root, attached to OUs, and tested offline
 
@@ -164,6 +164,20 @@ The role wears `GhaProdBoundary`. That document keeps the `GhaDevBoundary` denie
 The shared role logic lives in [`modules/github-oidc-roles`](modules/github-oidc-roles). The dev root calls it and keeps `moved` blocks so an existing dev state adopts the new addresses. `deploy_resource_arns` in the dev root no longer defaults to `["*"]`. A tfvars file that omitted it must set the variable before the next dev plan. `["*"]` keeps the previous grant.
 
 The approval gate is a GitHub environment named `prod`: required reviewer `@Rekkie19`, prevent self-review, and deployment branches limited to `main`. The role ARN is an environment variable, not a secret. `aws:SourceIp` is not a condition on this role. GitHub-hosted runners do not have a stable address. There is still no deploy workflow. [docs/github-oidc-workflow.md](docs/github-oidc-workflow.md) sketches a prod job that needs the dev apply job and sets `environment: prod`.
+
+### ADR-013: Detective controls are two roots, one per account
+
+Milestone 10 implements this decision. The trail, GuardDuty, and IAM Access Analyzer run in the Security account. The billing metric and the delegated-administrator APIs run in the management account. [`envs/security`](envs/security) and [`detection`](detection) are separate roots with separate state keys. A plan for the trail does not share state with the organization or with the alarm.
+
+Trusted access stays where [`organization`](organization) put it. This milestone does not create a second organization. [`detection`](detection) only registers the Security account as delegated administrator for CloudTrail, GuardDuty, and Access Analyzer.
+
+The organization trail is multi-region, includes global service events, validates log files, and writes to a bucket encrypted with a customer-managed key. Public access is blocked. The bucket policy denies non-TLS uploads. S3 data events are limited to the Terraform state bucket and its access-log bucket. Data events are not turned on for the trail bucket itself.
+
+GuardDuty enrolls new member accounts automatically. S3 protection is on, and the more expensive plans are off. The external-access analyzer is organization-wide. The unused-access analyzer is off until someone accepts its per-role charge.
+
+The billing alarm watches estimated charges in us-east-1 and publishes to an encrypted SNS topic. The email address is a variable. `aws:SourceArn` limits CloudWatch to that alarm and limits CloudTrail log delivery to that trail. `aws:SourceOrgID` is not required on the CloudTrail statements, because the documented condition for that delivery is `aws:SourceArn`.
+
+There is still no deploy workflow. These roots are applied with an SSO admin session in the account that owns them. Not with the root user.
 
 ## Security model
 
@@ -232,10 +246,13 @@ Present:
 ├── bootstrap
 │   └── state-backend       # remote state bucket, KMS key, access logs
 ├── CONTRIBUTING.md
+├── detection               # delegated admin registration and the billing alarm
 ├── docs
 │   ├── github-environments.md
 │   ├── github-oidc-workflow.md
 │   └── root-account-lockdown.md
+├── envs
+│   └── security            # organization trail, GuardDuty, Access Analyzer
 ├── github-oidc             # GitHub OIDC provider and dev plan/deploy roles
 ├── github-oidc-prod        # prod deploy role, environment:prod only
 ├── modules
@@ -251,11 +268,7 @@ Present:
 Planned, and created by the milestone that fills them:
 
 ```text
-modules/
-  security-baseline/        # CloudTrail, GuardDuty, Access Analyzer, billing alarm
-envs/
-  security/                 # delegated security services
-docs/                       # this lockdown checklist, then ADRs and the threat model
+docs/                       # threat model still belongs to milestone 11
 ```
 
 `.terraform.lock.hcl` files are committed next to the configuration that selects providers. State, `.terraform/` directories, plans, and `*.tfvars` are ignored. See [.gitignore](.gitignore).
@@ -416,6 +429,48 @@ terraform plan -out=tfplan
 terraform apply tfplan
 ```
 
+### Turn on detective controls
+
+After the organization exists, apply the Security account once so the log bucket and the GuardDuty detector exist, then register that account from the management account, then apply the Security account again with organization resources turned on. Both sessions are SSO admin sessions. Neither is the root user. The READMEs have the order, the cost notes, and the billing confirmation: [envs/security/README.md](envs/security/README.md) and [detection/README.md](detection/README.md).
+
+```bash
+export AWS_PROFILE=your-security-admin-profile
+cd envs/security
+cp terraform.tfvars.example terraform.tfvars
+cp backend.hcl.example backend.hcl
+```
+
+Edit `terraform.tfvars`. Replace the placeholder account IDs, organization ID, and bucket ARNs. Leave `create_organization_resources` false. Edit `backend.hcl` and keep the key `envs/security/terraform.tfstate`.
+
+```bash
+terraform init -backend=false
+terraform test
+terraform init -backend-config=backend.hcl
+terraform plan -out=tfplan
+terraform apply tfplan
+```
+
+Then, from the management account:
+
+```bash
+export AWS_PROFILE=your-management-admin-profile
+cd ../detection
+cp terraform.tfvars.example terraform.tfvars
+cp backend.hcl.example backend.hcl
+```
+
+Edit `terraform.tfvars`. Replace the placeholder account IDs, the threshold, and the email. Keep the key `detection/terraform.tfstate`.
+
+```bash
+terraform init -backend=false
+terraform test
+terraform init -backend-config=backend.hcl
+terraform plan -out=tfplan
+terraform apply tfplan
+```
+
+Confirm the billing email and turn on Receive Billing Alerts if that lockdown item is still open. Set `create_organization_resources` to true and apply `envs/security` again. Delete the hand-made billing alarm after this one is confirmed, so the address is not notified twice.
+
 ### Later milestones
 
 1. Open pull requests for each milestone. Review the plan in the pull request. Do not paste secrets, account IDs, or state into the discussion.
@@ -451,7 +506,7 @@ Until Identity Center exists, the only emergency credential is the management-ac
 - [x] 7. GitHub OIDC provider and scoped dev deploy role
 - [x] 8. Pull-request CI workflow running plan and security scans
 - [x] 9. Prod role and approval-gated `production` environment
-- [ ] 10. Organization CloudTrail, GuardDuty, Access Analyzer, and billing alarm
+- [x] 10. Organization CloudTrail, GuardDuty, Access Analyzer, and billing alarm
 - [ ] 11. Finished README and threat model
 
 ## Working in this repo
