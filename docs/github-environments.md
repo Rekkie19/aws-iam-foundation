@@ -11,6 +11,8 @@ This repository does not create the environment. GitHub has no Terraform resourc
 - **Deployment branches:** selected branches, `main` only. A workflow on any other ref cannot enter this environment, so it cannot receive the `environment:prod` subject.
 - **Environment variable** `AWS_PROD_DEPLOY_ROLE_ARN`: the value of `terraform output -raw deploy_role_arn` from [github-oidc-prod](../github-oidc-prod). This is a variable, not a secret. Environment variables are visible only to jobs that set `environment: prod`. Do not copy the ARN into a repository variable. A repository variable is available to pull request jobs.
 
+Enabling "Prevent self-review" with `@Rekkie19` as the sole required reviewer will block you from approving your own deployments. If you are working solo, either add a second reviewer or leave "Prevent self-review" unchecked until a second maintainer joins.
+
 Leave the wait timer off unless a later change asks for one. Do not add deployment secrets for the role ARN.
 
 ## What the job looks like
